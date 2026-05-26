@@ -118,6 +118,8 @@ bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) 
     multinet_ = esp_mn_handle_from_name(mn_name_);
     multinet_model_data_ = multinet_->create(mn_name_, duration_);
     multinet_->set_det_threshold(multinet_model_data_, threshold_);
+    ESP_LOGI(TAG, "Initializing CustomWakeWord: model=%s language=%s threshold=%.2f duration=%d commands=%u",
+             mn_name_, language_.c_str(), threshold_, duration_, commands_.size());
     esp_mn_commands_clear();
     for (int i = 0; i < commands_.size(); i++) {
         esp_mn_commands_add(i + 1, commands_[i].command.c_str());

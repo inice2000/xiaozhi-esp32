@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <memory>
+#include <string>
 
 #define PREVIEW_IMAGE_DURATION_MS 5000
 
@@ -20,6 +21,7 @@ protected:
     esp_lcd_panel_handle_t panel_ = nullptr;
     
     lv_draw_buf_t draw_buf_;
+    lv_obj_t* ui_root_ = nullptr;
     lv_obj_t* top_bar_ = nullptr;
     lv_obj_t* status_bar_ = nullptr;
     lv_obj_t* content_ = nullptr;
@@ -29,14 +31,30 @@ protected:
     lv_obj_t* preview_image_ = nullptr;
     lv_obj_t* emoji_label_ = nullptr;
     lv_obj_t* emoji_image_ = nullptr;
+    lv_obj_t* atom_face_ = nullptr;
+    lv_obj_t* atom_left_eye_ = nullptr;
+    lv_obj_t* atom_right_eye_ = nullptr;
+    lv_obj_t* atom_mouth_ = nullptr;
+    lv_obj_t* atom_rainbow_ = nullptr;
+    lv_timer_t* atom_face_timer_ = nullptr;
     std::unique_ptr<LvglGif> gif_controller_ = nullptr;
     lv_obj_t* emoji_box_ = nullptr;
     lv_obj_t* chat_message_label_ = nullptr;
     esp_timer_handle_t preview_timer_ = nullptr;
     std::unique_ptr<LvglImage> preview_image_cached_ = nullptr;
     bool hide_subtitle_ = false;  // Control whether to hide chat messages/subtitles
+    int atom_face_tick_ = 0;
+    int atom_eye_y_ = 0;
+    int atom_eye_size_ = 0;
+    int atom_mouth_y_ = 0;
+    int atom_mouth_h_ = 0;
+    int display_rotation_degrees_ = 0;
+    std::string atom_face_mode_;
 
     void InitializeLcdThemes();
+    void ShowAtomFace(const char* emotion);
+    void HideAtomFace();
+    void UpdateAtomFaceAnimation();
     virtual bool Lock(int timeout_ms = 0) override;
     virtual void Unlock() override;
 
@@ -49,6 +67,8 @@ public:
     virtual void SetEmotion(const char* emotion) override;
     virtual void SetChatMessage(const char* role, const char* content) override;
     virtual void ClearChatMessages() override;
+    virtual void SetRotation(int degrees) override;
+    virtual void SetPowerSaveMode(bool on) override;
     virtual void SetPreviewImage(std::unique_ptr<LvglImage> image) override;
     virtual void SetupUI() override;
     // Add theme switching function

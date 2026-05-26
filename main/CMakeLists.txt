@@ -29,6 +29,9 @@ set(SOURCES "audio/audio_codec.cc"
             "protocols/protocol.cc"
             "protocols/mqtt_protocol.cc"
             "protocols/websocket_protocol.cc"
+            "protocols/gemini_live_protocol.cc"
+            "atom_control_server.cc"
+            "atom_usb_control.cc"
             "mcp_server.cc"
             "system_info.cc"
             "application.cc"
@@ -213,8 +216,8 @@ elseif(CONFIG_BOARD_TYPE_M5STACK_ATOM_S3_ECHO_BASE)
     set(DEFAULT_EMOJI_COLLECTION twemoji_32)
 elseif(CONFIG_BOARD_TYPE_M5STACK_ATOM_S3R_ECHO_BASE)
     set(BOARD_TYPE "atoms3r-echo-base")
-    set(BUILTIN_TEXT_FONT font_puhui_basic_16_4)
-    set(BUILTIN_ICON_FONT font_awesome_16_4)
+    set(BUILTIN_TEXT_FONT font_puhui_basic_14_1)
+    set(BUILTIN_ICON_FONT font_awesome_14_1)
     set(DEFAULT_EMOJI_COLLECTION twemoji_32)
 elseif(CONFIG_BOARD_TYPE_M5STACK_ATOM_S3R_ECHO_PYRAMID)
     set(BOARD_TYPE "atoms3r-echo-pyramid")
@@ -825,8 +828,12 @@ else()
     list(APPEND SOURCES "audio/processors/no_audio_processor.cc")
 endif()
 if(CONFIG_IDF_TARGET_ESP32S3 OR CONFIG_IDF_TARGET_ESP32P4)
-    list(APPEND SOURCES "audio/wake_words/afe_wake_word.cc")
-    list(APPEND SOURCES "audio/wake_words/custom_wake_word.cc")
+    if(CONFIG_USE_AFE_WAKE_WORD)
+        list(APPEND SOURCES "audio/wake_words/afe_wake_word.cc")
+    endif()
+    if(CONFIG_USE_CUSTOM_WAKE_WORD)
+        list(APPEND SOURCES "audio/wake_words/custom_wake_word.cc")
+    endif()
 else()
     list(APPEND SOURCES "audio/wake_words/esp_wake_word.cc")
 endif()
@@ -986,11 +993,13 @@ idf_component_register(SRCS ${SOURCES}
                         esp_pm
                         esp_psram
                         esp_netif
+                        esp_http_server
                         esp_driver_gpio
                         esp_driver_uart
                         esp_driver_spi
                         esp_driver_i2c
                         esp_driver_i2s
+                        esp_driver_usb_serial_jtag
                         esp_driver_jpeg
                         esp_driver_ppa
                         esp_app_format

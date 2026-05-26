@@ -6,12 +6,18 @@
 #include "config.h"
 #include "i2c_device.h"
 #include "assets/lang_config.h"
+#include "bmi270_api.h"
 
 #include <esp_log.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <driver/i2c_master.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_gc9a01.h>
+#include <cstdlib>
+#include <string>
 
 #define TAG "AtomS3R+EchoBase"
 
@@ -36,9 +42,12 @@ public:
     }
 };
 
-class Lp5562 : public I2cDevice {
+class Lp5562 {
 public:
-    Lp5562(i2c_master_bus_handle_t i2c_bus, uint8_t addr) : I2cDevice(i2c_bus, addr) {
+    Lp5562(i2c_bus_handle_t i2c_bus, uint8_t addr) {
+        i2c_device_ = i2c_bus_device_create(i2c_bus, addr, 100 * 1000);
+        assert(i2c_device_ != nullptr);
+
         WriteReg(0x00, 0B01000000); // Set chip_en to 1
         WriteReg(0x08, 0B00000001); // Enable internal clock
         WriteReg(0x70, 0B00000000); // Configure all LED outputs to be controlled from I2C registers
@@ -52,7 +61,29 @@ public:
     void SetBrightness(uint8_t brightness) {
         // Map 0~100 to 0~255
         brightness = brightness * 255 / 100;
-        WriteReg(0x0E, brightness);
+        TryWriteReg(0x0E, brightness);
+    }
+
+private:
+    i2c_bus_device_handle_t i2c_device_ = nullptr;
+
+    void WriteReg(uint8_t reg, uint8_t value) {
+        ESP_ERROR_CHECK(i2c_bus_write_byte(i2c_device_, reg, value));
+    }
+
+    bool TryWriteReg(uint8_t reg, uint8_t value) {
+        auto err = i2c_bus_write_byte(i2c_device_, reg, value);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "LP5562 write reg 0x%02x failed: %s", reg, esp_err_to_name(err));
+            return false;
+        }
+        return true;
+    }
+
+    uint8_t ReadReg(uint8_t reg) {
+        uint8_t value = 0;
+        ESP_ERROR_CHECK(i2c_bus_read_byte(i2c_device_, reg, &value));
+        return value;
     }
 };
 
@@ -104,12 +135,16 @@ static const gc9a01_lcd_init_cmd_t gc9107_lcd_init_cmds[] = {
 class AtomS3rEchoBaseBoard : public WifiBoard {
 private:
     i2c_master_bus_handle_t i2c_bus_;
-    i2c_master_bus_handle_t i2c_bus_internal_;
+    i2c_bus_handle_t internal_i2c_bus_ = nullptr;
+    i2c_bus_handle_t imu_i2c_bus_ = nullptr;
+    bmi270_handle_t bmi270_ = nullptr;
+    TaskHandle_t imu_task_handle_ = nullptr;
     Pi4ioe* pi4ioe_ = nullptr;
     Lp5562* lp5562_ = nullptr;
     Display* display_ = nullptr;
     Button boot_button_;
     bool is_echo_base_connected_ = false;
+    bool suppress_next_button_click_ = false;
 
     void InitializeI2c() {
         // Initialize I2C peripheral
@@ -127,10 +162,21 @@ private:
         };
         ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_cfg, &i2c_bus_));
         
-        i2c_bus_cfg.i2c_port = I2C_NUM_0;
-        i2c_bus_cfg.sda_io_num = GPIO_NUM_45;
-        i2c_bus_cfg.scl_io_num = GPIO_NUM_0;
-        ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_cfg, &i2c_bus_internal_));
+        const i2c_config_t internal_i2c_conf = {
+            .mode = I2C_MODE_MASTER,
+            .sda_io_num = GPIO_NUM_45,
+            .scl_io_num = GPIO_NUM_0,
+            .sda_pullup_en = true,
+            .scl_pullup_en = true,
+            .master = {
+                .clk_speed = 100 * 1000,
+            },
+            .clk_flags = 0,
+        };
+        internal_i2c_bus_ = i2c_bus_create(static_cast<i2c_port_t>(I2C_NUM_SW_0), &internal_i2c_conf);
+        if (internal_i2c_bus_ == nullptr) {
+            ESP_LOGE(TAG, "Internal software I2C bus create failed");
+        }
     }
 
     void I2cDetect() {
@@ -179,7 +225,7 @@ private:
         
         display_->SetStatus(Lang::Strings::ERROR);
         display_->SetEmotion("triangle_exclamation");
-        display_->SetChatMessage("system", "Echo Base\nnot connected");
+        display_->SetChatMessage("system", "Echo Base\n未連接");
         
         while (1) {
             ESP_LOGE(TAG, "Atomic Echo Base is disconnected");
@@ -207,7 +253,196 @@ private:
 
     void InitializeLp5562() {
         ESP_LOGI(TAG, "Init LP5562");
-        lp5562_ = new Lp5562(i2c_bus_internal_, 0x30);
+        lp5562_ = new Lp5562(internal_i2c_bus_, 0x30);
+    }
+
+    int8_t ConfigureBmi270AccelGyro() {
+        struct bmi2_sens_config config[2] = {};
+        config[BMI2_ACCEL].type = BMI2_ACCEL;
+        config[BMI2_GYRO].type = BMI2_GYRO;
+
+        int8_t rslt = bmi2_get_sensor_config(config, 2, bmi270_);
+        if (rslt != BMI2_OK) {
+            bmi2_error_codes_print_result(rslt);
+            return rslt;
+        }
+
+        config[BMI2_ACCEL].cfg.acc.odr = BMI2_ACC_ODR_50HZ;
+        config[BMI2_ACCEL].cfg.acc.range = BMI2_ACC_RANGE_2G;
+        config[BMI2_ACCEL].cfg.acc.bwp = BMI2_ACC_NORMAL_AVG4;
+        config[BMI2_ACCEL].cfg.acc.filter_perf = BMI2_PERF_OPT_MODE;
+
+        config[BMI2_GYRO].cfg.gyr.odr = BMI2_GYR_ODR_50HZ;
+        config[BMI2_GYRO].cfg.gyr.range = BMI2_GYR_RANGE_2000;
+        config[BMI2_GYRO].cfg.gyr.bwp = BMI2_GYR_NORMAL_MODE;
+        config[BMI2_GYRO].cfg.gyr.noise_perf = BMI2_POWER_OPT_MODE;
+        config[BMI2_GYRO].cfg.gyr.filter_perf = BMI2_PERF_OPT_MODE;
+
+        rslt = bmi2_set_sensor_config(config, 2, bmi270_);
+        if (rslt != BMI2_OK) {
+            bmi2_error_codes_print_result(rslt);
+            return rslt;
+        }
+
+        uint8_t sensor_list[2] = {BMI2_ACCEL, BMI2_GYRO};
+        rslt = bmi2_sensor_enable(sensor_list, 2, bmi270_);
+        bmi2_error_codes_print_result(rslt);
+        return rslt;
+    }
+
+    void InitializeImu() {
+        if (xTaskCreate([](void* arg) {
+                auto* board = static_cast<AtomS3rEchoBaseBoard*>(arg);
+                vTaskDelay(pdMS_TO_TICKS(10000));
+                board->InitializeImuDriver();
+                vTaskDelete(nullptr);
+            }, "atom_imu_init", 4096, this, 2, nullptr) != pdPASS) {
+            ESP_LOGW(TAG, "BMI270 init task create failed");
+        }
+    }
+
+    void InitializeImuDriver() {
+        ESP_LOGI(TAG, "Init BMI270 IMU");
+        imu_i2c_bus_ = internal_i2c_bus_;
+        if (imu_i2c_bus_ == nullptr) {
+            ESP_LOGW(TAG, "BMI270 I2C bus not available");
+            return;
+        }
+
+        esp_err_t ret = bmi270_sensor_create(imu_i2c_bus_, &bmi270_, bmi270_config_file,
+                                             BMI2_GYRO_CROSS_SENS_ENABLE | BMI2_CRT_RTOSK_ENABLE);
+        if (ret != ESP_OK || bmi270_ == nullptr) {
+            ESP_LOGW(TAG, "BMI270 create failed: %s", esp_err_to_name(ret));
+            bmi270_ = nullptr;
+            return;
+        }
+
+        if (ConfigureBmi270AccelGyro() != BMI2_OK) {
+            ESP_LOGW(TAG, "BMI270 accel/gyro config failed");
+            bmi270_ = nullptr;
+            return;
+        }
+
+        if (xTaskCreate([](void* arg) {
+                static_cast<AtomS3rEchoBaseBoard*>(arg)->ImuTask();
+            }, "atom_imu", 4096, this, 3, &imu_task_handle_) != pdPASS) {
+            ESP_LOGW(TAG, "BMI270 task create failed");
+            imu_task_handle_ = nullptr;
+        }
+    }
+
+    void ImuTask() {
+        struct bmi2_sens_data sensor_data = {};
+        bool have_previous = false;
+        int16_t prev_x = 0;
+        int16_t prev_y = 0;
+        int16_t prev_z = 0;
+        int shake_hits = 0;
+        int64_t special_face_until_us = 0;
+        std::string last_emotion;
+        int last_rotation = -1;
+        int candidate_rotation = -1;
+        int64_t candidate_rotation_since_us = 0;
+
+        while (true) {
+            sensor_data = {};
+            const int8_t rslt = bmi2_get_sensor_data(&sensor_data, bmi270_);
+            if (rslt == BMI2_OK && (sensor_data.status & BMI2_DRDY_ACC)) {
+                const int32_t x = sensor_data.acc.x;
+                const int32_t y = sensor_data.acc.y;
+                const int32_t z = sensor_data.acc.z;
+
+                if (have_previous) {
+                    const int32_t motion =
+                        std::abs(x - prev_x) + std::abs(y - prev_y) + std::abs(z - prev_z);
+                    const int32_t total_g = std::abs(x) + std::abs(y) + std::abs(z);
+                    if (motion > 26000 || std::abs(total_g - 16384) > 11000) {
+                        shake_hits++;
+                    } else if (shake_hits > 0) {
+                        shake_hits--;
+                    }
+
+                    if (shake_hits >= 3) {
+                        auto& app = Application::GetInstance();
+                        if (app.IsDisplaySleeping()) {
+                            app.Schedule([]() {
+                                Application::GetInstance().WakeDisplayIfSleeping("shake");
+                            });
+                        }
+                        special_face_until_us = esp_timer_get_time() + 6200000;
+                        shake_hits = 0;
+                    }
+                }
+                have_previous = true;
+                prev_x = sensor_data.acc.x;
+                prev_y = sensor_data.acc.y;
+                prev_z = sensor_data.acc.z;
+
+                const int64_t now = esp_timer_get_time();
+                int rotation = last_rotation < 0 ? 0 : last_rotation;
+                const int32_t abs_x = std::abs(x);
+                const int32_t abs_y = std::abs(y);
+                const int32_t rotation_threshold = 10500;
+                if (abs_x > rotation_threshold || abs_y > rotation_threshold) {
+                    if (abs_x > abs_y + 2600) {
+                        rotation = x > 0 ? 180 : 0;
+                    } else if (abs_y > abs_x + 2600) {
+                        rotation = y > 0 ? 90 : 270;
+                    }
+                }
+
+                if (rotation != last_rotation) {
+                    if (last_rotation < 0) {
+                        candidate_rotation = rotation;
+                        candidate_rotation_since_us = now;
+                    } else if (rotation != candidate_rotation) {
+                        candidate_rotation = rotation;
+                        candidate_rotation_since_us = now;
+                    }
+
+                    if (last_rotation < 0 || now - candidate_rotation_since_us >= 950000) {
+                        last_rotation = rotation;
+                        candidate_rotation = rotation;
+                        candidate_rotation_since_us = now;
+                        Application::GetInstance().Schedule([this, rotation]() {
+                            if (display_ != nullptr) {
+                                display_->SetRotation(rotation);
+                            }
+                        });
+                    }
+                }
+
+                std::string emotion;
+                if (now < special_face_until_us) {
+                    emotion = (special_face_until_us - now > 3600000) ? "atom_dizzy" : "atom_rainbow";
+                } else {
+                    emotion = "neutral";
+                }
+
+                auto& app = Application::GetInstance();
+                bool pending = false;
+                std::string decision;
+                std::string message;
+                app.GetPermissionDecisionState(pending, decision, message);
+                if (app.GetDeviceState() == kDeviceStateIdle && !app.IsYoloMode() && !pending) {
+                    if (emotion != last_emotion) {
+                        last_emotion = emotion;
+                        app.Schedule([this, emotion]() {
+                            if (display_ != nullptr) {
+                                display_->SetEmotion(emotion.c_str());
+                            }
+                            if (emotion == "atom_rainbow") {
+                                Application::GetInstance().GetAudioService().PlayRainbowPukeSound();
+                            }
+                        });
+                    }
+                } else {
+                    last_emotion.clear();
+                }
+            }
+
+            vTaskDelay(pdMS_TO_TICKS(120));
+        }
     }
 
     void InitializeSpi() {
@@ -259,7 +494,25 @@ private:
     }
 
     void InitializeButtons() {
+        boot_button_.OnPressDown([this]() {
+            auto& app = Application::GetInstance();
+            if (app.WakeDisplayIfSleeping("button")) {
+                suppress_next_button_click_ = true;
+                return;
+            }
+            auto state = app.GetDeviceState();
+            if (state == kDeviceStateListening || state == kDeviceStateSpeaking ||
+                state == kDeviceStateConnecting || state == kDeviceStateThinking) {
+                suppress_next_button_click_ = true;
+                app.StopListening();
+            }
+        });
+
         boot_button_.OnClick([this]() {
+            if (suppress_next_button_click_) {
+                suppress_next_button_click_ = false;
+                return;
+            }
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
                 EnterWifiConfigMode();
@@ -280,6 +533,7 @@ public:
         InitializeGc9107Display();
         InitializeButtons();
         GetBacklight()->RestoreBrightness();
+        InitializeImu();
     }
 
     virtual AudioCodec* GetAudioCodec() override {

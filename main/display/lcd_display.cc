@@ -22,22 +22,115 @@ LV_FONT_DECLARE(BUILTIN_TEXT_FONT);
 LV_FONT_DECLARE(BUILTIN_ICON_FONT);
 LV_FONT_DECLARE(font_awesome_30_4);
 
+namespace {
+bool IsAtomFaceEmotion(const char* emotion) {
+    return emotion != nullptr &&
+           (strcmp(emotion, "neutral") == 0 ||
+            strcmp(emotion, "atom_idle") == 0 ||
+            strcmp(emotion, "atom_yolo") == 0 ||
+            strcmp(emotion, "atom_yolo_talking") == 0 ||
+            strcmp(emotion, "atom_confirm") == 0 ||
+            strcmp(emotion, "atom_talking") == 0 ||
+            strcmp(emotion, "atom_tilt_left") == 0 ||
+            strcmp(emotion, "atom_tilt_right") == 0 ||
+            strcmp(emotion, "atom_tilt_up") == 0 ||
+            strcmp(emotion, "atom_tilt_down") == 0 ||
+            strcmp(emotion, "atom_dizzy") == 0 ||
+            strcmp(emotion, "atom_rainbow") == 0 ||
+            strcmp(emotion, "happy") == 0 ||
+            strcmp(emotion, "laughing") == 0 ||
+            strcmp(emotion, "surprised") == 0 ||
+            strcmp(emotion, "shocked") == 0);
+}
+
+lv_obj_t* CreateFaceRect(lv_obj_t* parent, int x, int y, int w, int h, lv_color_t color, int radius = 2) {
+    auto* rect = lv_obj_create(parent);
+    lv_obj_set_pos(rect, x, y);
+    lv_obj_set_size(rect, w, h);
+    lv_obj_set_style_bg_color(rect, color, 0);
+    lv_obj_set_style_bg_opa(rect, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(rect, 0, 0);
+    lv_obj_set_style_radius(rect, radius, 0);
+    lv_obj_set_scrollbar_mode(rect, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_remove_flag(rect, LV_OBJ_FLAG_SCROLLABLE);
+    return rect;
+}
+
+lv_obj_t* CreateFaceRectOutline(lv_obj_t* parent, int x, int y, int w, int h,
+                                lv_color_t color, int radius = 2, int border_width = 3) {
+    auto* rect = lv_obj_create(parent);
+    lv_obj_set_pos(rect, x, y);
+    lv_obj_set_size(rect, w, h);
+    lv_obj_set_style_bg_opa(rect, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_color(rect, color, 0);
+    lv_obj_set_style_border_width(rect, border_width, 0);
+    lv_obj_set_style_radius(rect, radius, 0);
+    lv_obj_set_style_pad_all(rect, 0, 0);
+    lv_obj_set_scrollbar_mode(rect, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_remove_flag(rect, LV_OBJ_FLAG_SCROLLABLE);
+    return rect;
+}
+
+lv_obj_t* CreateFaceCircleOutline(lv_obj_t* parent, int x, int y, int size, lv_color_t color, int border_width = 3) {
+    auto* circle = lv_obj_create(parent);
+    lv_obj_set_pos(circle, x, y);
+    lv_obj_set_size(circle, size, size);
+    lv_obj_set_style_radius(circle, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(circle, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_color(circle, color, 0);
+    lv_obj_set_style_border_width(circle, border_width, 0);
+    lv_obj_set_style_pad_all(circle, 0, 0);
+    lv_obj_set_scrollbar_mode(circle, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_remove_flag(circle, LV_OBJ_FLAG_SCROLLABLE);
+    return circle;
+}
+
+lv_obj_t* CreateFaceCircle(lv_obj_t* parent, int x, int y, int size, lv_color_t color) {
+    auto* circle = CreateFaceRect(parent, x, y, size, size, color, LV_RADIUS_CIRCLE);
+    return circle;
+}
+
+lv_obj_t* CreateDizzyEye(lv_obj_t* parent, int center_x, int center_y, lv_color_t color) {
+    auto* label = lv_label_create(parent);
+    lv_label_set_text(label, "@");
+    lv_obj_set_style_text_color(label, color, 0);
+    lv_obj_set_style_text_font(label, &BUILTIN_TEXT_FONT, 0);
+    lv_obj_set_style_transform_pivot_x(label, 10, 0);
+    lv_obj_set_style_transform_pivot_y(label, 10, 0);
+    lv_obj_set_style_transform_scale(label, 420, 0);
+    lv_obj_set_pos(label, center_x - 9, center_y - 9);
+    return label;
+}
+
+constexpr int kAtomStatusSafeTop = 22;
+constexpr int kAtomYoloRibbonHeight = 16;
+
+void PrepareFullScreenObject(lv_obj_t* obj) {
+    lv_obj_set_style_radius(obj, 0, 0);
+    lv_obj_set_style_pad_all(obj, 0, 0);
+    lv_obj_set_style_border_width(obj, 0, 0);
+    lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+}
+}  // namespace
+
 void LcdDisplay::InitializeLcdThemes() {
     auto text_font = std::make_shared<LvglBuiltInFont>(&BUILTIN_TEXT_FONT);
     auto icon_font = std::make_shared<LvglBuiltInFont>(&BUILTIN_ICON_FONT);
     auto large_icon_font = std::make_shared<LvglBuiltInFont>(&font_awesome_30_4);
 
-    // light theme
+    // Both built-in themes use the AtomS3R custom black/white look so persisted
+    // display settings cannot accidentally switch the tiny face back to white.
     auto light_theme = new LvglTheme("light");
-    light_theme->set_background_color(lv_color_hex(0xFFFFFF));
-    light_theme->set_text_color(lv_color_hex(0x000000));
-    light_theme->set_chat_background_color(lv_color_hex(0xE0E0E0));
-    light_theme->set_user_bubble_color(lv_color_hex(0x00FF00));
-    light_theme->set_assistant_bubble_color(lv_color_hex(0xDDDDDD));
-    light_theme->set_system_bubble_color(lv_color_hex(0xFFFFFF));
-    light_theme->set_system_text_color(lv_color_hex(0x000000));
-    light_theme->set_border_color(lv_color_hex(0x000000));
-    light_theme->set_low_battery_color(lv_color_hex(0x000000));
+    light_theme->set_background_color(lv_color_hex(0x000000));
+    light_theme->set_text_color(lv_color_hex(0xFFFFFF));
+    light_theme->set_chat_background_color(lv_color_hex(0x000000));
+    light_theme->set_user_bubble_color(lv_color_hex(0x000000));
+    light_theme->set_assistant_bubble_color(lv_color_hex(0x000000));
+    light_theme->set_system_bubble_color(lv_color_hex(0x000000));
+    light_theme->set_system_text_color(lv_color_hex(0xFFFFFF));
+    light_theme->set_border_color(lv_color_hex(0xFFFFFF));
+    light_theme->set_low_battery_color(lv_color_hex(0xFF0000));
     light_theme->set_text_font(text_font);
     light_theme->set_icon_font(icon_font);
     light_theme->set_large_icon_font(large_icon_font);
@@ -46,9 +139,9 @@ void LcdDisplay::InitializeLcdThemes() {
     auto dark_theme = new LvglTheme("dark");
     dark_theme->set_background_color(lv_color_hex(0x000000));
     dark_theme->set_text_color(lv_color_hex(0xFFFFFF));
-    dark_theme->set_chat_background_color(lv_color_hex(0x1F1F1F));
-    dark_theme->set_user_bubble_color(lv_color_hex(0x00FF00));
-    dark_theme->set_assistant_bubble_color(lv_color_hex(0x222222));
+    dark_theme->set_chat_background_color(lv_color_hex(0x000000));
+    dark_theme->set_user_bubble_color(lv_color_hex(0x000000));
+    dark_theme->set_assistant_bubble_color(lv_color_hex(0x000000));
     dark_theme->set_system_bubble_color(lv_color_hex(0x000000));
     dark_theme->set_system_text_color(lv_color_hex(0xFFFFFF));
     dark_theme->set_border_color(lv_color_hex(0xFFFFFF));
@@ -72,7 +165,7 @@ LcdDisplay::LcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_
 
     // Load theme from settings
     Settings settings("display", false);
-    std::string theme_name = settings.GetString("theme", "light");
+    std::string theme_name = settings.GetString("theme", "dark");
     current_theme_ = LvglThemeManager::GetInstance().GetTheme(theme_name);
 
     // Create a timer to hide the preview image
@@ -93,8 +186,8 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
                            int width, int height, int offset_x, int offset_y, bool mirror_x, bool mirror_y, bool swap_xy)
     : LcdDisplay(panel_io, panel, width, height) {
 
-    // draw white
-    std::vector<uint16_t> buffer(width_, 0xFFFF);
+    // draw black
+    std::vector<uint16_t> buffer(width_, 0x0000);
     for (int y = 0; y < height_; y++) {
         esp_lcd_panel_draw_bitmap(panel_, 0, y, width_, y + 1, buffer.data());
     }
@@ -178,8 +271,8 @@ RgbLcdDisplay::RgbLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
                            bool mirror_x, bool mirror_y, bool swap_xy)
     : LcdDisplay(panel_io, panel, width, height) {
 
-    // draw white
-    std::vector<uint16_t> buffer(width_, 0xFFFF);
+    // draw black
+    std::vector<uint16_t> buffer(width_, 0x0000);
     for (int y = 0; y < height_; y++) {
         esp_lcd_panel_draw_bitmap(panel_, 0, y, width_, y + 1, buffer.data());
     }
@@ -309,6 +402,9 @@ LcdDisplay::~LcdDisplay() {
     if (emoji_image_ != nullptr) {
         lv_obj_del(emoji_image_);
     }
+    if (atom_face_ != nullptr) {
+        lv_obj_del(atom_face_);
+    }
     if (emoji_box_ != nullptr) {
         lv_obj_del(emoji_box_);
     }
@@ -342,12 +438,262 @@ LcdDisplay::~LcdDisplay() {
     }
 }
 
+void LcdDisplay::SetPowerSaveMode(bool on) {
+    ESP_LOGI(TAG, "SetPowerSaveMode: %s", on ? "panel off" : "panel on");
+    if (panel_ == nullptr) {
+        return;
+    }
+
+    esp_err_t err = esp_lcd_panel_disp_on_off(panel_, !on);
+    if (err == ESP_ERR_NOT_SUPPORTED) {
+        ESP_LOGW(TAG, "Panel does not support disp_on_off");
+        return;
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to set panel power save mode: %s", esp_err_to_name(err));
+        return;
+    }
+
+    if (!on && display_ != nullptr) {
+        DisplayLockGuard lock(this);
+        lv_obj_invalidate(lv_screen_active());
+    }
+}
+
 bool LcdDisplay::Lock(int timeout_ms) {
     return lvgl_port_lock(timeout_ms);
 }
 
 void LcdDisplay::Unlock() {
     lvgl_port_unlock();
+}
+
+void LcdDisplay::HideAtomFace() {
+    if (atom_face_timer_ != nullptr) {
+        lv_timer_delete(atom_face_timer_);
+        atom_face_timer_ = nullptr;
+    }
+    if (atom_face_ != nullptr) {
+        lv_obj_del(atom_face_);
+        atom_face_ = nullptr;
+    }
+    atom_left_eye_ = nullptr;
+    atom_right_eye_ = nullptr;
+    atom_mouth_ = nullptr;
+    atom_rainbow_ = nullptr;
+    atom_face_mode_.clear();
+}
+
+void LcdDisplay::ShowAtomFace(const char* emotion) {
+    if (emoji_box_ == nullptr) {
+        return;
+    }
+
+    HideAtomFace();
+    const bool yolo = strcmp(emotion, "atom_yolo") == 0 || strcmp(emotion, "atom_yolo_talking") == 0;
+    const bool confirm = strcmp(emotion, "atom_confirm") == 0 ||
+                         strcmp(emotion, "surprised") == 0 ||
+                         strcmp(emotion, "shocked") == 0;
+    const bool talking = strcmp(emotion, "atom_talking") == 0 || strcmp(emotion, "atom_yolo_talking") == 0;
+    const bool happy = strcmp(emotion, "happy") == 0 || strcmp(emotion, "laughing") == 0;
+    const bool dizzy = strcmp(emotion, "atom_dizzy") == 0;
+    const bool rainbow = strcmp(emotion, "atom_rainbow") == 0;
+    const bool tilt_left = strcmp(emotion, "atom_tilt_left") == 0;
+    const bool tilt_right = strcmp(emotion, "atom_tilt_right") == 0;
+    const bool tilt_up = strcmp(emotion, "atom_tilt_up") == 0;
+    const bool tilt_down = strcmp(emotion, "atom_tilt_down") == 0;
+    auto lvgl_theme = static_cast<LvglTheme*>(current_theme_);
+    lv_color_t face_color = lv_color_hex(0xFFFFFF);
+    lv_color_t face_bg = lvgl_theme->background_color();
+    atom_face_mode_ = confirm ? "confirm" : (talking ? "talking" : (rainbow ? "rainbow" : (dizzy ? "dizzy" : (happy ? "happy" : "idle"))));
+    atom_face_tick_ = 0;
+
+    if (container_ != nullptr) {
+        lv_obj_set_style_bg_color(container_, face_bg, 0);
+    }
+    lv_obj_set_size(emoji_box_, width_, height_);
+    lv_obj_align(emoji_box_, LV_ALIGN_CENTER, 0, 0);
+
+    atom_face_ = lv_obj_create(emoji_box_);
+    lv_obj_set_size(atom_face_, width_, height_);
+    lv_obj_set_style_bg_opa(atom_face_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(atom_face_, 0, 0);
+    lv_obj_set_style_pad_all(atom_face_, 0, 0);
+    lv_obj_set_scrollbar_mode(atom_face_, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_remove_flag(atom_face_, LV_OBJ_FLAG_SCROLLABLE);
+    int face_dx = 0;
+    int face_dy = 0;
+    int face_rotation = 0;
+    if (tilt_left) {
+        face_dx = -3;
+        face_rotation = -110;
+    } else if (tilt_right) {
+        face_dx = 3;
+        face_rotation = 110;
+    } else if (tilt_up) {
+        face_dy = -4;
+        face_rotation = -35;
+    } else if (tilt_down) {
+        face_dy = 4;
+        face_rotation = 35;
+    }
+    lv_obj_set_style_transform_pivot_x(atom_face_, width_ / 2, 0);
+    lv_obj_set_style_transform_pivot_y(atom_face_, height_ / 2, 0);
+    lv_obj_set_style_transform_rotation(atom_face_, face_rotation, 0);
+    lv_obj_align(atom_face_, LV_ALIGN_CENTER, face_dx, face_dy);
+
+    if (yolo) {
+        auto* ribbon = CreateFaceRect(atom_face_, 0, kAtomStatusSafeTop, width_, kAtomYoloRibbonHeight, lv_color_hex(0xFF0000), 0);
+        auto* label = lv_label_create(ribbon);
+        lv_label_set_text(label, "YOLO");
+        if (lvgl_theme->text_font() != nullptr) {
+            lv_obj_set_style_text_font(label, lvgl_theme->text_font()->font(), 0);
+        }
+        lv_obj_set_style_text_color(label, lv_color_white(), 0);
+        lv_obj_center(label);
+    }
+
+    const int center = width_ / 2;
+    atom_eye_size_ = 16;
+    atom_eye_y_ = 43;
+    atom_mouth_y_ = 76;
+    atom_mouth_h_ = 8;
+
+    if (dizzy || rainbow) {
+        atom_eye_size_ = 28;
+        atom_left_eye_ = CreateDizzyEye(atom_face_, center - 36, atom_eye_y_ + 6, face_color);
+        atom_right_eye_ = CreateDizzyEye(atom_face_, center + 36, atom_eye_y_ + 6, face_color);
+    } else {
+        atom_left_eye_ = CreateFaceCircle(atom_face_, center - 42, atom_eye_y_, atom_eye_size_, face_color);
+        atom_right_eye_ = CreateFaceCircle(atom_face_, center + 26, atom_eye_y_, atom_eye_size_, face_color);
+    }
+
+    if (confirm) {
+        atom_mouth_h_ = 16;
+        atom_mouth_ = CreateFaceRect(atom_face_, center - 28, atom_mouth_y_ - 6, 56, atom_mouth_h_, face_color, 3);
+    } else if (happy) {
+        CreateFaceRect(atom_face_, center - 35, atom_mouth_y_ - 4, 9, 9, face_color, 2);
+        atom_mouth_h_ = 8;
+        atom_mouth_ = CreateFaceRect(atom_face_, center - 25, atom_mouth_y_ + 2, 50, atom_mouth_h_, face_color, 2);
+        CreateFaceRect(atom_face_, center + 26, atom_mouth_y_ - 4, 9, 9, face_color, 2);
+    } else if (talking) {
+        atom_mouth_h_ = 12;
+        atom_mouth_ = CreateFaceRect(atom_face_, center - 28, atom_mouth_y_ - 2, 56, atom_mouth_h_, face_color, 3);
+    } else if (rainbow) {
+        atom_mouth_h_ = 14;
+        atom_mouth_ = CreateFaceRectOutline(atom_face_, center - 34, atom_mouth_y_ - 5, 68, 18, face_color, 3, 3);
+        atom_rainbow_ = lv_obj_create(atom_face_);
+        lv_obj_set_pos(atom_rainbow_, center - 27, atom_mouth_y_ + 2);
+        lv_obj_set_size(atom_rainbow_, 54, 46);
+        lv_obj_set_style_bg_opa(atom_rainbow_, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(atom_rainbow_, 0, 0);
+        lv_obj_set_style_pad_all(atom_rainbow_, 0, 0);
+        lv_obj_set_scrollbar_mode(atom_rainbow_, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_remove_flag(atom_rainbow_, LV_OBJ_FLAG_SCROLLABLE);
+    const lv_color_t colors[] = {
+            lv_color_hex(0xFF3B30),
+            lv_color_hex(0xFF9500),
+            lv_color_hex(0xFFCC00),
+            lv_color_hex(0x34C759),
+            lv_color_hex(0x007AFF),
+            lv_color_hex(0x5856D6),
+        };
+        const int wave_offsets[] = {0, -2, -4, -1, 3, 5, 2, -1};
+        for (int row = 0; row < 8; ++row) {
+            const int y = row * 5;
+            const int wave = wave_offsets[row];
+            for (int band = 0; band < 6; ++band) {
+                const int x = 7 + band * 7 + wave + ((band % 2 == 0) ? 0 : 1);
+                CreateFaceRect(atom_rainbow_, x, y, 9, 7, colors[band], 4);
+            }
+        }
+        const lv_color_t edge = lv_color_hex(0x9A3412);
+        for (int row = 0; row < 8; ++row) {
+            const int y = row * 5;
+            const int wave = wave_offsets[row];
+            CreateFaceRect(atom_rainbow_, 5 + wave, y, 4, 7, edge, 3);
+            CreateFaceRect(atom_rainbow_, 49 + wave, y, 4, 7, edge, 3);
+        }
+    } else if (dizzy) {
+        atom_mouth_h_ = 8;
+        atom_mouth_ = CreateFaceRect(atom_face_, center - 26, atom_mouth_y_ + 1, 52, atom_mouth_h_, face_color, 2);
+    } else {
+        atom_mouth_h_ = 8;
+        atom_mouth_ = CreateFaceRect(atom_face_, center - 30, atom_mouth_y_, 60, atom_mouth_h_, face_color, 2);
+    }
+
+    if (emoji_label_ != nullptr) {
+        lv_obj_add_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (emoji_image_ != nullptr) {
+        lv_obj_add_flag(emoji_image_, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_remove_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN);
+
+    atom_face_timer_ = lv_timer_create([](lv_timer_t* timer) {
+        auto* display = static_cast<LcdDisplay*>(lv_timer_get_user_data(timer));
+        display->UpdateAtomFaceAnimation();
+    }, 140, this);
+}
+
+void LcdDisplay::UpdateAtomFaceAnimation() {
+    if (atom_face_ == nullptr || atom_left_eye_ == nullptr || atom_right_eye_ == nullptr) {
+        return;
+    }
+
+    atom_face_tick_++;
+    if (atom_face_mode_ == "dizzy" || atom_face_mode_ == "rainbow") {
+        const int angle = (atom_face_tick_ % 12) * 300;
+        lv_obj_set_style_transform_rotation(atom_left_eye_, angle, 0);
+        lv_obj_set_style_transform_rotation(atom_right_eye_, -angle, 0);
+        if (atom_face_mode_ == "dizzy") {
+            return;
+        }
+    }
+
+    const bool blink = atom_face_mode_ != "confirm" &&
+                       atom_face_mode_ != "rainbow" &&
+                       (atom_face_tick_ % 34 == 0 || atom_face_tick_ % 34 == 1);
+    if (atom_face_mode_ != "rainbow") {
+        const int eye_h = blink ? 4 : atom_eye_size_;
+        const int eye_y = blink ? atom_eye_y_ + atom_eye_size_ / 2 - 2 : atom_eye_y_;
+        lv_obj_set_height(atom_left_eye_, eye_h);
+        lv_obj_set_height(atom_right_eye_, eye_h);
+        lv_obj_set_y(atom_left_eye_, eye_y);
+        lv_obj_set_y(atom_right_eye_, eye_y);
+    }
+
+    if (atom_mouth_ != nullptr && atom_face_mode_ == "talking") {
+        const bool open = atom_face_tick_ % 2 == 0;
+        lv_obj_set_height(atom_mouth_, open ? 14 : 7);
+        lv_obj_set_y(atom_mouth_, open ? atom_mouth_y_ - 3 : atom_mouth_y_ + 1);
+    }
+
+    if (atom_rainbow_ != nullptr && atom_face_mode_ == "rainbow") {
+        lv_obj_set_y(atom_rainbow_, atom_mouth_y_ + 2 + (atom_face_tick_ % 3));
+    }
+}
+
+void LcdDisplay::SetRotation(int degrees) {
+    DisplayLockGuard lock(this);
+    if (ui_root_ == nullptr) {
+        return;
+    }
+
+    int normalized = degrees % 360;
+    if (normalized < 0) {
+        normalized += 360;
+    }
+
+    if (display_rotation_degrees_ == normalized) {
+        return;
+    }
+    display_rotation_degrees_ = normalized;
+    lv_obj_set_style_transform_pivot_x(ui_root_, width_ / 2, 0);
+    lv_obj_set_style_transform_pivot_y(ui_root_, height_ / 2, 0);
+    lv_obj_set_style_transform_rotation(ui_root_, normalized * 10, 0);
+    lv_obj_align(ui_root_, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_invalidate(lv_screen_active());
 }
 
 #if CONFIG_USE_WECHAT_MESSAGE_STYLE
@@ -386,7 +732,11 @@ void LcdDisplay::SetupUI() {
     top_bar_ = lv_obj_create(container_);
     lv_obj_set_size(top_bar_, LV_HOR_RES, LV_SIZE_CONTENT);
     lv_obj_set_style_radius(top_bar_, 0, 0);
+#if CONFIG_USE_GEMINI_LIVE_PROTOCOL
+    lv_obj_set_style_bg_opa(top_bar_, LV_OPA_TRANSP, 0);
+#else
     lv_obj_set_style_bg_opa(top_bar_, LV_OPA_50, 0);  // 50% opacity background
+#endif
     lv_obj_set_style_bg_color(top_bar_, lvgl_theme->background_color(), 0);
     lv_obj_set_style_border_width(top_bar_, 0, 0);
     lv_obj_set_style_pad_all(top_bar_, 0, 0);
@@ -820,17 +1170,23 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_text_color(screen, lvgl_theme->text_color(), 0);
     lv_obj_set_style_bg_color(screen, lvgl_theme->background_color(), 0);
 
+    ui_root_ = lv_obj_create(screen);
+    lv_obj_set_size(ui_root_, width_, height_);
+    PrepareFullScreenObject(ui_root_);
+    lv_obj_set_style_bg_opa(ui_root_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_transform_pivot_x(ui_root_, width_ / 2, 0);
+    lv_obj_set_style_transform_pivot_y(ui_root_, height_ / 2, 0);
+    lv_obj_align(ui_root_, LV_ALIGN_CENTER, 0, 0);
+
     /* Container - used as background */
-    container_ = lv_obj_create(screen);
+    container_ = lv_obj_create(ui_root_);
     lv_obj_set_size(container_, LV_HOR_RES, LV_VER_RES);
-    lv_obj_set_style_radius(container_, 0, 0);
-    lv_obj_set_style_pad_all(container_, 0, 0);
-    lv_obj_set_style_border_width(container_, 0, 0);
+    PrepareFullScreenObject(container_);
     lv_obj_set_style_bg_color(container_, lvgl_theme->background_color(), 0);
     lv_obj_set_style_border_color(container_, lvgl_theme->border_color(), 0);
 
     /* Bottom layer: emoji_box_ - centered display */
-    emoji_box_ = lv_obj_create(screen);
+    emoji_box_ = lv_obj_create(ui_root_);
     lv_obj_set_size(emoji_box_, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_opa(emoji_box_, LV_OPA_TRANSP, 0);
     lv_obj_set_style_pad_all(emoji_box_, 0, 0);
@@ -847,16 +1203,20 @@ void LcdDisplay::SetupUI() {
     lv_obj_add_flag(emoji_image_, LV_OBJ_FLAG_HIDDEN);
 
     /* Middle layer: preview_image_ - centered display */
-    preview_image_ = lv_image_create(screen);
+    preview_image_ = lv_image_create(ui_root_);
     lv_obj_set_size(preview_image_, width_ / 2, height_ / 2);
     lv_obj_align(preview_image_, LV_ALIGN_CENTER, 0, 0);
     lv_obj_add_flag(preview_image_, LV_OBJ_FLAG_HIDDEN);
 
     /* Layer 1: Top bar - for status icons */
-    top_bar_ = lv_obj_create(screen);
+    top_bar_ = lv_obj_create(ui_root_);
     lv_obj_set_size(top_bar_, LV_HOR_RES, LV_SIZE_CONTENT);
     lv_obj_set_style_radius(top_bar_, 0, 0);
+#if CONFIG_USE_GEMINI_LIVE_PROTOCOL
+    lv_obj_set_style_bg_opa(top_bar_, LV_OPA_TRANSP, 0);
+#else
     lv_obj_set_style_bg_opa(top_bar_, LV_OPA_50, 0);  // 50% opacity background
+#endif
     lv_obj_set_style_bg_color(top_bar_, lvgl_theme->background_color(), 0);
     lv_obj_set_style_border_width(top_bar_, 0, 0);
     lv_obj_set_style_pad_all(top_bar_, 0, 0);
@@ -896,7 +1256,7 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_margin_left(battery_label_, lvgl_theme->spacing(2), 0);
 
     /* Layer 2: Status bar - for center text labels */
-    status_bar_ = lv_obj_create(screen);
+    status_bar_ = lv_obj_create(ui_root_);
     lv_obj_set_size(status_bar_, LV_HOR_RES, LV_SIZE_CONTENT);
     lv_obj_set_style_radius(status_bar_, 0, 0);
     lv_obj_set_style_bg_opa(status_bar_, LV_OPA_TRANSP, 0);  // Transparent background
@@ -926,7 +1286,7 @@ void LcdDisplay::SetupUI() {
 
 #if CONFIG_USE_MULTILINE_CHAT_MESSAGE
     /* Bottom bar - auto height, grows upward with wrapped text */
-    bottom_bar_ = lv_obj_create(screen);
+    bottom_bar_ = lv_obj_create(ui_root_);
     lv_obj_set_width(bottom_bar_, LV_HOR_RES);
     lv_obj_set_height(bottom_bar_, LV_SIZE_CONTENT);
     lv_obj_set_style_radius(bottom_bar_, 0, 0);
@@ -949,27 +1309,42 @@ void LcdDisplay::SetupUI() {
     lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);  // Hide until there is content
 #else
     /* Top layer: Bottom bar - fixed height at bottom */
-    bottom_bar_ = lv_obj_create(screen);
+    bottom_bar_ = lv_obj_create(ui_root_);
+#if CONFIG_USE_GEMINI_LIVE_PROTOCOL
+    const int bubble_height = text_font->line_height + lvgl_theme->spacing(8);
+    lv_obj_set_size(bottom_bar_, LV_HOR_RES - lvgl_theme->spacing(4), bubble_height);
+    lv_obj_set_style_bg_opa(bottom_bar_, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(bottom_bar_, lvgl_theme->spacing(6), 0);
+    lv_obj_set_style_border_width(bottom_bar_, 2, 0);
+    lv_obj_set_style_border_color(bottom_bar_, lvgl_theme->border_color(), 0);
+#else
     lv_obj_set_size(bottom_bar_, LV_HOR_RES, text_font->line_height + lvgl_theme->spacing(8));
     lv_obj_set_style_radius(bottom_bar_, 0, 0);
+    lv_obj_set_style_border_width(bottom_bar_, 0, 0);
+#endif
     lv_obj_set_style_bg_color(bottom_bar_, lvgl_theme->background_color(), 0);
     lv_obj_set_style_text_color(bottom_bar_, lvgl_theme->text_color(), 0);
     lv_obj_set_style_pad_all(bottom_bar_, 0, 0);
     lv_obj_set_style_pad_left(bottom_bar_, lvgl_theme->spacing(4), 0);
     lv_obj_set_style_pad_right(bottom_bar_, lvgl_theme->spacing(4), 0);
-    lv_obj_set_style_border_width(bottom_bar_, 0, 0);
     lv_obj_set_scrollbar_mode(bottom_bar_, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_align(bottom_bar_, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_align(bottom_bar_, LV_ALIGN_BOTTOM_MID, 0, -1);
 
     /* chat_message_label_ placed in bottom_bar_, single-line horizontal scroll */
     chat_message_label_ = lv_label_create(bottom_bar_);
     lv_label_set_text(chat_message_label_, "");
-    lv_obj_set_width(chat_message_label_, LV_HOR_RES - lvgl_theme->spacing(8));
+    lv_obj_set_width(chat_message_label_, LV_HOR_RES - lvgl_theme->spacing(14));
+#if CONFIG_USE_GEMINI_LIVE_PROTOCOL
+    lv_obj_set_height(chat_message_label_, text_font->line_height + lvgl_theme->spacing(2));
+    lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_CLIP);
+#else
     lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+#endif
     lv_obj_set_style_text_align(chat_message_label_, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(chat_message_label_, lvgl_theme->text_color(), 0);
     lv_obj_align(chat_message_label_, LV_ALIGN_CENTER, 0, 0);
 
+#if !CONFIG_USE_GEMINI_LIVE_PROTOCOL
     // Start scrolling after a delay (short text won't scroll)
     static lv_anim_t a;
     lv_anim_init(&a);
@@ -977,10 +1352,11 @@ void LcdDisplay::SetupUI() {
     lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
     lv_obj_set_style_anim(chat_message_label_, &a, LV_PART_MAIN);
     lv_obj_set_style_anim_duration(chat_message_label_, lv_anim_speed_clamped(60, 300, 60000), LV_PART_MAIN);
+#endif
     lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);  // Hide until there is content
 #endif
 
-    low_battery_popup_ = lv_obj_create(screen);
+    low_battery_popup_ = lv_obj_create(ui_root_);
     lv_obj_set_scrollbar_mode(low_battery_popup_, LV_SCROLLBAR_MODE_OFF);
     lv_obj_set_size(low_battery_popup_, LV_HOR_RES * 0.9, text_font->line_height * 2);
     lv_obj_align(low_battery_popup_, LV_ALIGN_BOTTOM_MID, 0, -lvgl_theme->spacing(4));
@@ -1082,6 +1458,16 @@ void LcdDisplay::SetEmotion(const char* emotion) {
         return;
     }
 
+    if (IsAtomFaceEmotion(emotion)) {
+        DisplayLockGuard lock(this);
+        if (gif_controller_) {
+            gif_controller_->Stop();
+            gif_controller_.reset();
+        }
+        ShowAtomFace(emotion);
+        return;
+    }
+
     auto emoji_collection = static_cast<LvglTheme*>(current_theme_)->emoji_collection();
     auto image = emoji_collection != nullptr ? emoji_collection->GetEmojiImage(emotion) : nullptr;
     if (image == nullptr) {
@@ -1092,6 +1478,7 @@ void LcdDisplay::SetEmotion(const char* emotion) {
                 gif_controller_->Stop();
                 gif_controller_.reset();
             }
+            HideAtomFace();
             lv_label_set_text(emoji_label_, utf8);
             lv_obj_add_flag(emoji_image_, LV_OBJ_FLAG_HIDDEN);
             lv_obj_remove_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
@@ -1106,6 +1493,7 @@ void LcdDisplay::SetEmotion(const char* emotion) {
         gif_controller_->Stop();
         gif_controller_.reset();
     }
+    HideAtomFace();
     if (image->IsGif()) {
         // Create new GIF controller
         gif_controller_ = std::make_unique<LvglGif>(image->image_dsc());
@@ -1186,7 +1574,11 @@ void LcdDisplay::SetTheme(Theme* theme) {
     
     // Update top bar background color with 50% opacity
     if (top_bar_ != nullptr) {
+#if CONFIG_USE_GEMINI_LIVE_PROTOCOL
+        lv_obj_set_style_bg_opa(top_bar_, LV_OPA_TRANSP, 0);
+#else
         lv_obj_set_style_bg_opa(top_bar_, LV_OPA_50, 0);
+#endif
         lv_obj_set_style_bg_color(top_bar_, lvgl_theme->background_color(), 0);
     }
     
@@ -1279,7 +1671,12 @@ void LcdDisplay::SetTheme(Theme* theme) {
     
     // Update bottom bar background color with 50% opacity
     if (bottom_bar_ != nullptr) {
+#if CONFIG_USE_GEMINI_LIVE_PROTOCOL
+        lv_obj_set_style_bg_opa(bottom_bar_, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(bottom_bar_, lvgl_theme->border_color(), 0);
+#else
         lv_obj_set_style_bg_opa(bottom_bar_, LV_OPA_50, 0);
+#endif
         lv_obj_set_style_bg_color(bottom_bar_, lvgl_theme->background_color(), 0);
     }
 #endif

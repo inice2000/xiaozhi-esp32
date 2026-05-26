@@ -13,6 +13,7 @@ static const char* const STATE_STRINGS[] = {
     "idle",
     "connecting",
     "listening",
+    "thinking",
     "speaking",
     "upgrading",
     "activating",
@@ -83,7 +84,13 @@ bool DeviceStateMachine::IsValidTransition(DeviceState from, DeviceState to) con
                    to == kDeviceStateListening;
 
         case kDeviceStateListening:
-            // Can go to speaking or idle
+            // Can go to thinking, speaking or idle
+            return to == kDeviceStateSpeaking ||
+                   to == kDeviceStateThinking ||
+                   to == kDeviceStateIdle;
+
+        case kDeviceStateThinking:
+            // Can go to speaking when the model starts replying, or idle if cancelled/closed
             return to == kDeviceStateSpeaking ||
                    to == kDeviceStateIdle;
 

@@ -6,6 +6,7 @@ dist/
 .vscode/
 .devcontainer/
 sdkconfig.old
+sdkconfig.before-*
 sdkconfig
 dependencies.lock
 .env

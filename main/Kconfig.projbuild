@@ -6,6 +6,50 @@ config OTA_URL
     help
         The application will access this URL to check for new firmwares and server address.
 
+config USE_GEMINI_LIVE_PROTOCOL
+    bool "Use Gemini Live protocol instead of XiaoZhi cloud protocol"
+    default n
+    help
+        Experimental protocol adapter for connecting the device directly to
+        Gemini Live over WebSocket. Keep this disabled for stock XiaoZhi builds.
+
+config GEMINI_LIVE_ENDPOINT
+    string "Gemini Live WebSocket endpoint"
+    depends on USE_GEMINI_LIVE_PROTOCOL
+    default "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+
+config GEMINI_LIVE_API_KEY
+    string "Gemini API key"
+    depends on USE_GEMINI_LIVE_PROTOCOL
+    default ""
+    help
+        Used as the x-goog-api-key header for the Gemini Live WebSocket
+        handshake. Do not commit a real key.
+
+config GEMINI_LIVE_MODEL
+    string "Gemini Live model"
+    depends on USE_GEMINI_LIVE_PROTOCOL
+    default "models/gemini-2.5-flash-native-audio-preview-12-2025"
+
+config GEMINI_LIVE_VOICE
+    string "Gemini Live voice"
+    depends on USE_GEMINI_LIVE_PROTOCOL
+    default "Leda"
+
+config GEMINI_LIVE_SYSTEM_PROMPT
+    string "Gemini Live system prompt"
+    depends on USE_GEMINI_LIVE_PROTOCOL
+    default "You are a tiny desktop robot assistant. Speak concise, friendly Chinese unless the user asks for another language."
+
+config GEMINI_LIVE_CONNECT_ON_START
+    bool "Open Gemini Live channel when the app starts"
+    depends on USE_GEMINI_LIVE_PROTOCOL
+    default y
+    help
+        Useful for bring-up: the device connects to Gemini Live immediately
+        after Wi-Fi is ready, so setupComplete can be verified without button
+        timing issues.
+
 choice
     prompt "Flash Assets"
     default FLASH_DEFAULT_ASSETS if !USE_EMOTE_MESSAGE_STYLE

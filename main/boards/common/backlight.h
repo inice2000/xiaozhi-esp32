@@ -13,7 +13,9 @@ public:
     ~Backlight();
 
     void RestoreBrightness();
+    void RestoreBrightnessImmediate();
     void SetBrightness(uint8_t brightness, bool permanent = false);
+    void SetBrightnessImmediate(uint8_t brightness, bool permanent = false);
     inline uint8_t brightness() const { return brightness_; }
 
 protected:

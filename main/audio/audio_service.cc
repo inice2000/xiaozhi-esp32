@@ -1,6 +1,12 @@
 #include "audio_service.h"
 #include <esp_log.h>
+#include <cmath>
 #include <cstring>
+
+#if CONFIG_USE_GEMINI_LIVE_PROTOCOL
+constexpr size_t kGeminiStreamingPrefillTasks = 3;
+constexpr int kGeminiStreamingPrefillTimeoutMs = 320;
+#endif
 
 #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)        \
     (esp_ae_rate_cvt_cfg_t)                                  \
@@ -29,13 +35,74 @@
 #endif
 
 #if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32P4
+#if CONFIG_USE_AFE_WAKE_WORD
 #include "wake_words/afe_wake_word.h"
+#endif
 #include "wake_words/custom_wake_word.h"
 #else
 #include "wake_words/esp_wake_word.h"
 #endif
 
 #define TAG "AudioService"
+
+namespace {
+void AppendTone(std::vector<int16_t>& pcm, int sample_rate, float frequency_hz, int duration_ms, float amplitude) {
+    const int samples = sample_rate * duration_ms / 1000;
+    if (samples <= 0) {
+        return;
+    }
+
+    if (frequency_hz <= 0.0f) {
+        pcm.insert(pcm.end(), samples, 0);
+        return;
+    }
+
+    constexpr float kTwoPi = 6.28318530717958647692f;
+    const float phase_step = kTwoPi * frequency_hz / static_cast<float>(sample_rate);
+    const int ramp_samples = sample_rate * 5 / 1000;
+    float phase = 0.0f;
+
+    for (int i = 0; i < samples; ++i) {
+        float envelope = 1.0f;
+        if (ramp_samples > 0) {
+            if (i < ramp_samples) {
+                envelope = static_cast<float>(i) / static_cast<float>(ramp_samples);
+            } else if (i > samples - ramp_samples) {
+                envelope = static_cast<float>(samples - i) / static_cast<float>(ramp_samples);
+            }
+        }
+        pcm.push_back(static_cast<int16_t>(std::sin(phase) * amplitude * envelope));
+        phase += phase_step;
+    }
+}
+
+void AppendGliss(std::vector<int16_t>& pcm, int sample_rate, float start_hz, float end_hz,
+                 int duration_ms, float amplitude) {
+    const int samples = sample_rate * duration_ms / 1000;
+    if (samples <= 0) {
+        return;
+    }
+
+    constexpr float kTwoPi = 6.28318530717958647692f;
+    const int ramp_samples = sample_rate * 12 / 1000;
+    float phase = 0.0f;
+    for (int i = 0; i < samples; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(samples);
+        const float freq = start_hz + (end_hz - start_hz) * t;
+        float envelope = 1.0f;
+        if (ramp_samples > 0) {
+            if (i < ramp_samples) {
+                envelope = static_cast<float>(i) / static_cast<float>(ramp_samples);
+            } else if (i > samples - ramp_samples) {
+                envelope = static_cast<float>(samples - i) / static_cast<float>(ramp_samples);
+            }
+        }
+        const float gurgle = 0.74f + 0.26f * std::sin(kTwoPi * 13.0f * t);
+        pcm.push_back(static_cast<int16_t>(std::sin(phase) * amplitude * envelope * gurgle));
+        phase += kTwoPi * freq / static_cast<float>(sample_rate);
+    }
+}
+}
 
 AudioService::AudioService() {
     event_group_ = xEventGroupCreate();
@@ -178,6 +245,8 @@ void AudioService::Stop() {
     audio_decode_queue_.clear();
     audio_playback_queue_.clear();
     audio_testing_queue_.clear();
+    streaming_playback_session_active_ = false;
+    streaming_playback_started_ = false;
     audio_queue_cv_.notify_all();
 }
 
@@ -295,8 +364,24 @@ void AudioService::AudioOutputTask() {
             break;
         }
 
+#if CONFIG_USE_GEMINI_LIVE_PROTOCOL
+        if (ShouldWaitForStreamingPrefillLocked()) {
+            audio_queue_cv_.wait_for(lock, std::chrono::milliseconds(kGeminiStreamingPrefillTimeoutMs), [this]() {
+                return service_stopped_ || !ShouldWaitForStreamingPrefillLocked();
+            });
+            if (service_stopped_) {
+                break;
+            }
+        }
+#endif
+
         auto task = std::move(audio_playback_queue_.front());
         audio_playback_queue_.pop_front();
+#if CONFIG_USE_GEMINI_LIVE_PROTOCOL
+        if (task->streaming_pcm && streaming_playback_session_active_) {
+            streaming_playback_started_ = true;
+        }
+#endif
         audio_queue_cv_.notify_all();
         lock.unlock();
 
@@ -324,6 +409,21 @@ void AudioService::AudioOutputTask() {
     ESP_LOGW(TAG, "Audio output task stopped");
 }
 
+bool AudioService::ShouldWaitForStreamingPrefillLocked() const {
+#if CONFIG_USE_GEMINI_LIVE_PROTOCOL
+    if (!streaming_playback_session_active_ || streaming_playback_started_ || audio_playback_queue_.empty()) {
+        return false;
+    }
+    const auto& task = audio_playback_queue_.front();
+    if (task == nullptr || !task->streaming_pcm) {
+        return false;
+    }
+    return audio_playback_queue_.size() < kGeminiStreamingPrefillTasks;
+#else
+    return false;
+#endif
+}
+
 void AudioService::OpusCodecTask() {
     while (true) {
         std::unique_lock<std::mutex> lock(audio_queue_mutex_);
@@ -346,6 +446,45 @@ void AudioService::OpusCodecTask() {
             auto task = std::make_unique<AudioTask>();
             task->type = kAudioTaskTypeDecodeToPlaybackQueue;
             task->timestamp = packet->timestamp;
+
+            if (packet->raw_pcm) {
+#if CONFIG_USE_GEMINI_LIVE_PROTOCOL
+                task->streaming_pcm = true;
+#endif
+                task->pcm.resize(packet->payload.size() / sizeof(int16_t));
+                std::memcpy(task->pcm.data(), packet->payload.data(), task->pcm.size() * sizeof(int16_t));
+                if (packet->sample_rate != codec_->output_sample_rate()) {
+                    if (output_resampler_ != nullptr && decoder_sample_rate_ != packet->sample_rate) {
+                        esp_ae_rate_cvt_close(output_resampler_);
+                        output_resampler_ = nullptr;
+                    }
+                    if (output_resampler_ == nullptr) {
+                        esp_ae_rate_cvt_cfg_t output_resampler_cfg = RATE_CVT_CFG(
+                            packet->sample_rate, codec_->output_sample_rate(), ESP_AUDIO_MONO);
+                        auto resampler_ret = esp_ae_rate_cvt_open(&output_resampler_cfg, &output_resampler_);
+                        if (output_resampler_ == nullptr) {
+                            ESP_LOGE(TAG, "Failed to create raw PCM output resampler, error code: %d", resampler_ret);
+                        } else {
+                            decoder_sample_rate_ = packet->sample_rate;
+                        }
+                    }
+                    if (output_resampler_ != nullptr) {
+                        uint32_t target_size = 0;
+                        esp_ae_rate_cvt_get_max_out_sample_num(output_resampler_, task->pcm.size(), &target_size);
+                        std::vector<int16_t> resampled(target_size);
+                        uint32_t actual_output = target_size;
+                        esp_ae_rate_cvt_process(output_resampler_, (esp_ae_sample_t)task->pcm.data(), task->pcm.size(),
+                                                (esp_ae_sample_t)resampled.data(), &actual_output);
+                        resampled.resize(actual_output);
+                        task->pcm = std::move(resampled);
+                    }
+                }
+                lock.lock();
+                audio_playback_queue_.push_back(std::move(task));
+                audio_queue_cv_.notify_all();
+                debug_statistics_.decode_count++;
+                continue;
+            }
 
             SetDecodeSampleRate(packet->sample_rate, packet->frame_duration);
             if (opus_decoder_ != nullptr) {
@@ -402,6 +541,24 @@ void AudioService::OpusCodecTask() {
             packet->frame_duration = OPUS_FRAME_DURATION_MS;
             packet->sample_rate = 16000;
             packet->timestamp = task->timestamp;
+
+#if CONFIG_USE_GEMINI_LIVE_PROTOCOL
+            if (task->type == kAudioTaskTypeEncodeToSendQueue) {
+                packet->raw_pcm = true;
+                packet->payload.resize(task->pcm.size() * sizeof(int16_t));
+                std::memcpy(packet->payload.data(), task->pcm.data(), packet->payload.size());
+                {
+                    std::lock_guard<std::mutex> lock2(audio_queue_mutex_);
+                    audio_send_queue_.push_back(std::move(packet));
+                }
+                if (callbacks_.on_send_queue_available) {
+                    callbacks_.on_send_queue_available();
+                }
+                debug_statistics_.encode_count++;
+                lock.lock();
+                continue;
+            }
+#endif
 
             if (opus_encoder_ != nullptr && task->pcm.size() == encoder_frame_size_) {
                 std::vector<uint8_t> buf(encoder_outbuf_size_);
@@ -548,10 +705,11 @@ std::unique_ptr<AudioStreamPacket> AudioService::PopWakeWordPacket() {
 
 void AudioService::EnableWakeWordDetection(bool enable) {
     if (!wake_word_) {
+        ESP_LOGW(TAG, "Wake word detection requested but no wake word engine is available");
         return;
     }
 
-    ESP_LOGD(TAG, "%s wake word detection", enable ? "Enabling" : "Disabling");
+    ESP_LOGI(TAG, "%s wake word detection", enable ? "Enabling" : "Disabling");
     if (enable) {
         if (!wake_word_initialized_) {
             if (!wake_word_->Initialize(codec_, models_list_)) {
@@ -630,6 +788,24 @@ void AudioService::SetCallbacks(AudioServiceCallbacks& callbacks) {
     callbacks_ = callbacks;
 }
 
+void AudioService::BeginStreamingPlayback() {
+#if CONFIG_USE_GEMINI_LIVE_PROTOCOL
+    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+    streaming_playback_session_active_ = true;
+    streaming_playback_started_ = false;
+    audio_queue_cv_.notify_all();
+#endif
+}
+
+void AudioService::EndStreamingPlayback() {
+#if CONFIG_USE_GEMINI_LIVE_PROTOCOL
+    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+    streaming_playback_session_active_ = false;
+    streaming_playback_started_ = false;
+    audio_queue_cv_.notify_all();
+#endif
+}
+
 void AudioService::PlaySound(const std::string_view& ogg) {
     if (!codec_->output_enabled()) {
         esp_timer_stop(audio_power_timer_);
@@ -651,6 +827,80 @@ void AudioService::PlaySound(const std::string_view& ogg) {
     });
     demuxer->Reset();
     demuxer->Process(buf, size);
+}
+
+void AudioService::PlayPermissionMelody() {
+    if (codec_ == nullptr) {
+        return;
+    }
+
+    const int sample_rate = codec_->output_sample_rate() > 0 ? codec_->output_sample_rate() : 16000;
+    struct MelodyTone {
+        float frequency_hz;
+        int duration_ms;
+    };
+    // Two short measures read from the staff image: high descent, short breath, then rising answer.
+    static constexpr MelodyTone kMelody[] = {
+        {880.00f, 90}, {739.99f, 90}, {659.25f, 90}, {523.25f, 110},
+        {0.0f, 55},
+        {554.37f, 90}, {659.25f, 90}, {783.99f, 90}, {739.99f, 90}, {880.00f, 140},
+    };
+
+    std::vector<int16_t> pcm;
+    pcm.reserve(sample_rate);
+    for (const auto& tone : kMelody) {
+        AppendTone(pcm, sample_rate, tone.frequency_hz, tone.duration_ms, 16000.0f);
+        if (tone.frequency_hz > 0.0f) {
+            AppendTone(pcm, sample_rate, 0.0f, 18, 0.0f);
+        }
+    }
+
+    auto task = std::make_unique<AudioTask>();
+    task->type = kAudioTaskTypeDecodeToPlaybackQueue;
+    task->timestamp = 0;
+    task->streaming_pcm = false;
+    task->pcm = std::move(pcm);
+
+    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+    audio_decode_queue_.clear();
+    audio_playback_queue_.clear();
+    streaming_playback_session_active_ = false;
+    streaming_playback_started_ = false;
+    audio_playback_queue_.push_back(std::move(task));
+    audio_queue_cv_.notify_all();
+}
+
+void AudioService::PlayRainbowPukeSound() {
+    if (codec_ == nullptr) {
+        return;
+    }
+
+    const int sample_rate = codec_->output_sample_rate() > 0 ? codec_->output_sample_rate() : 16000;
+    std::vector<int16_t> pcm;
+    pcm.reserve(sample_rate * 2);
+    AppendGliss(pcm, sample_rate, 560.0f, 150.0f, 520, 14500.0f);
+    AppendTone(pcm, sample_rate, 0.0f, 40, 0.0f);
+    AppendGliss(pcm, sample_rate, 420.0f, 105.0f, 430, 13000.0f);
+    AppendTone(pcm, sample_rate, 0.0f, 25, 0.0f);
+    AppendTone(pcm, sample_rate, 230.0f, 120, 9200.0f);
+    AppendTone(pcm, sample_rate, 150.0f, 120, 8600.0f);
+    AppendTone(pcm, sample_rate, 205.0f, 100, 7800.0f);
+    AppendTone(pcm, sample_rate, 0.0f, 25, 0.0f);
+    AppendGliss(pcm, sample_rate, 240.0f, 125.0f, 220, 9000.0f);
+
+    auto task = std::make_unique<AudioTask>();
+    task->type = kAudioTaskTypeDecodeToPlaybackQueue;
+    task->timestamp = 0;
+    task->streaming_pcm = false;
+    task->pcm = std::move(pcm);
+
+    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+    audio_decode_queue_.clear();
+    audio_playback_queue_.clear();
+    streaming_playback_session_active_ = false;
+    streaming_playback_started_ = false;
+    audio_playback_queue_.push_back(std::move(task));
+    audio_queue_cv_.notify_all();
 }
 
 bool AudioService::IsIdle() {
@@ -676,6 +926,8 @@ void AudioService::ResetDecoder() {
     audio_decode_queue_.clear();
     audio_playback_queue_.clear();
     audio_testing_queue_.clear();
+    streaming_playback_session_active_ = false;
+    streaming_playback_started_ = false;
     audio_queue_cv_.notify_all();
 }
 
@@ -701,11 +953,23 @@ void AudioService::SetModelsList(srmodel_list_t* models_list) {
     models_list_ = models_list;
 
 #if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32P4
+    bool wake_word_selected = false;
+#if CONFIG_USE_CUSTOM_WAKE_WORD
     if (esp_srmodel_filter(models_list_, ESP_MN_PREFIX, NULL) != nullptr) {
+        ESP_LOGI(TAG, "Using CustomWakeWord because MultiNet model is available");
         wake_word_ = std::make_unique<CustomWakeWord>();
-    } else if (esp_srmodel_filter(models_list_, ESP_WN_PREFIX, NULL) != nullptr) {
+        wake_word_selected = true;
+    }
+#endif
+#if CONFIG_USE_AFE_WAKE_WORD
+    if (!wake_word_selected && esp_srmodel_filter(models_list_, ESP_WN_PREFIX, NULL) != nullptr) {
+        ESP_LOGI(TAG, "Using AfeWakeWord because WakeNet model is available");
         wake_word_ = std::make_unique<AfeWakeWord>();
-    } else {
+        wake_word_selected = true;
+    }
+#endif
+    if (!wake_word_selected) {
+        ESP_LOGW(TAG, "No WakeNet or MultiNet model is available for wake word detection");
         wake_word_ = nullptr;
     }
 #else
@@ -726,7 +990,7 @@ void AudioService::SetModelsList(srmodel_list_t* models_list) {
 }
 
 bool AudioService::IsAfeWakeWord() {
-#if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32P4
+#if (CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32P4) && CONFIG_USE_AFE_WAKE_WORD
     return wake_word_ != nullptr && dynamic_cast<AfeWakeWord*>(wake_word_.get()) != nullptr;
 #else
     return false;

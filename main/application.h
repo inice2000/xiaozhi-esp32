@@ -11,6 +11,7 @@
 #include <deque>
 #include <memory>
 #include <functional>
+#include <atomic>
 
 #include "protocol.h"
 #include "ota.h"
@@ -32,6 +33,7 @@
 #define MAIN_EVENT_START_LISTENING      (1 << 10)
 #define MAIN_EVENT_STOP_LISTENING       (1 << 11)
 #define MAIN_EVENT_STATE_CHANGED        (1 << 12)
+#define MAIN_EVENT_VAD_SILENCE_TIMEOUT  (1 << 13)
 
 
 enum AecMode {
@@ -106,6 +108,10 @@ public:
 
     void Reboot();
     void WakeWordInvoke(const std::string& wake_word);
+    bool WakeDisplayIfSleeping(const char* reason = "unknown");
+    bool IsDisplaySleeping() const { return display_sleeping_.load(); }
+    int GetIdleDisplaySleepTicks() const { return idle_display_sleep_ticks_; }
+    const char* GetLastDisplayWakeReason() const { return last_display_wake_reason_.load(); }
     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
     bool CanEnterSleepMode();
     void SendMcpMessage(const std::string& payload);
@@ -114,6 +120,12 @@ public:
     AecMode GetAecMode() const { return aec_mode_; }
     void PlaySound(const std::string_view& sound);
     AudioService& GetAudioService() { return audio_service_; }
+    bool IsYoloMode() const { return yolo_mode_.load(); }
+    void SetYoloMode(bool enabled);
+    void NotifyPermissionRequired(const std::string& message);
+    void GetPermissionDecisionState(bool& pending, std::string& decision, std::string& message);
+    void ClearPermissionDecision();
+    void ShowControlMessage(const std::string& title, const std::string& message, const std::string& emotion, bool play_sound);
     
     /**
      * Reset protocol resources (thread-safe)
@@ -131,19 +143,38 @@ private:
     std::unique_ptr<Protocol> protocol_;
     EventGroupHandle_t event_group_ = nullptr;
     esp_timer_handle_t clock_timer_handle_ = nullptr;
+    esp_timer_handle_t vad_silence_timer_handle_ = nullptr;
     DeviceStateMachine state_machine_;
     ListeningMode listening_mode_ = kListeningModeAutoStop;
     AecMode aec_mode_ = kAecOff;
     std::string last_error_message_;
     AudioService audio_service_;
     std::unique_ptr<Ota> ota_;
+    std::unique_ptr<class AtomControlServer> control_server_;
+    std::unique_ptr<class AtomUsbControl> usb_control_;
 
     std::function<void(const std::string&)> mcp_broadcast_callback_;
+
+    std::mutex permission_mutex_;
+    bool permission_pending_ = false;
+    std::string permission_decision_;
+    std::string permission_message_;
 
     bool has_server_time_ = false;
     bool aborted_ = false;
     bool assets_version_checked_ = false;
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
+    bool heard_voice_in_current_turn_ = false;
+    std::atomic<bool> display_sleeping_{false};
+    std::atomic<const char*> last_display_wake_reason_{"none"};
+    std::atomic<int64_t> auto_stop_min_listen_until_us_{0};
+    int idle_display_sleep_ticks_ = 0;
+    std::atomic<bool> yolo_mode_{false};
+    std::atomic<bool> permission_voice_only_{false};
+    std::atomic<bool> permission_voice_audio_ended_{false};
+    std::atomic<int64_t> permission_voice_started_at_us_{0};
+    std::atomic<int64_t> permission_voice_suppress_until_us_{0};
+    std::atomic<int> permission_voice_reopen_count_{0};
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
 
@@ -153,10 +184,14 @@ private:
     void HandleToggleChatEvent();
     void HandleStartListeningEvent();
     void HandleStopListeningEvent();
+    void HandleVadChangeEvent(bool speaking);
+    void HandleVadSilenceTimeoutEvent();
     void HandleNetworkConnectedEvent();
     void HandleNetworkDisconnectedEvent();
     void HandleActivationDoneEvent();
     void HandleWakeWordDetectedEvent();
+    void UpdateIdleDisplaySleep();
+    void PutDisplayToSleep();
     void ContinueOpenAudioChannel(ListeningMode mode);
     void ContinueWakeWordInvoke(const std::string& wake_word);
 
@@ -170,6 +205,10 @@ private:
     void ShowActivationCode(const std::string& code, const std::string& message);
     void SetListeningMode(ListeningMode mode);
     ListeningMode GetDefaultListeningMode() const;
+    void ArmVadSilenceTimer();
+    void CancelVadSilenceTimer();
+    bool HandlePermissionVoiceCommand(const std::string& text);
+    void SetPermissionDecision(const std::string& decision, const char* status, const char* message, const char* emotion);
     
     // State change handler called by state machine
     void OnStateChanged(DeviceState old_state, DeviceState new_state);

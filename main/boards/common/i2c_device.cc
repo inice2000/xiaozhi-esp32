@@ -24,6 +24,16 @@ void I2cDevice::WriteReg(uint8_t reg, uint8_t value) {
     ESP_ERROR_CHECK(i2c_master_transmit(i2c_device_, buffer, 2, 100));
 }
 
+bool I2cDevice::TryWriteReg(uint8_t reg, uint8_t value) {
+    uint8_t buffer[2] = {reg, value};
+    auto err = i2c_master_transmit(i2c_device_, buffer, 2, 100);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Write reg 0x%02x failed: %s", reg, esp_err_to_name(err));
+        return false;
+    }
+    return true;
+}
+
 uint8_t I2cDevice::ReadReg(uint8_t reg) {
     uint8_t buffer[1];
     ESP_ERROR_CHECK(i2c_master_transmit_receive(i2c_device_, &reg, 1, buffer, 1, 100));

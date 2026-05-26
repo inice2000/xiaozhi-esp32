@@ -43,6 +43,18 @@ void Backlight::RestoreBrightness() {
     SetBrightness(saved_brightness);
 }
 
+void Backlight::RestoreBrightnessImmediate() {
+    Settings settings("display");
+    int saved_brightness = settings.GetInt("brightness", 75);
+
+    if (saved_brightness <= 0) {
+        ESP_LOGW(TAG, "Brightness value (%d) is too small, setting to default (10)", saved_brightness);
+        saved_brightness = 10;
+    }
+
+    SetBrightnessImmediate(saved_brightness);
+}
+
 void Backlight::SetBrightness(uint8_t brightness, bool permanent) {
     if (brightness > 100) {
         brightness = 100;
@@ -65,6 +77,26 @@ void Backlight::SetBrightness(uint8_t brightness, bool permanent) {
         esp_timer_start_periodic(transition_timer_, 5 * 1000);
     }
     ESP_LOGI(TAG, "Set brightness to %d", brightness);
+}
+
+void Backlight::SetBrightnessImmediate(uint8_t brightness, bool permanent) {
+    if (brightness > 100) {
+        brightness = 100;
+    }
+
+    if (permanent) {
+        Settings settings("display", true);
+        settings.SetInt("brightness", brightness);
+    }
+
+    if (transition_timer_ != nullptr) {
+        esp_timer_stop(transition_timer_);
+    }
+
+    brightness_ = brightness;
+    target_brightness_ = brightness;
+    SetBrightnessImpl(brightness_);
+    ESP_LOGI(TAG, "Set brightness immediately to %d", brightness);
 }
 
 void Backlight::OnTransitionTimer() {
